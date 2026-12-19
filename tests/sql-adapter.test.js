@@ -6,7 +6,7 @@ import {runScenarios} from "./scenarios.js";
 const db=new DatabaseSync(":memory:");
 db.exec(`PRAGMA foreign_keys=ON;
 CREATE TABLE rooms(code TEXT PRIMARY KEY,title TEXT,budget TEXT,exchange_date TEXT,rules TEXT,drawn INTEGER,created_at TEXT);
-CREATE TABLE participants(id TEXT PRIMARY KEY,room_code TEXT REFERENCES rooms(code) ON DELETE CASCADE,token_hash TEXT UNIQUE,name TEXT,wish TEXT,public_key TEXT,is_organizer INTEGER,playing INTEGER,position_no INTEGER);
+CREATE TABLE participants(id TEXT PRIMARY KEY,room_code TEXT REFERENCES rooms(code) ON DELETE CASCADE,token_hash TEXT UNIQUE,name TEXT,wish TEXT,public_key TEXT,key_backup TEXT,is_organizer INTEGER,playing INTEGER,position_no INTEGER);
 CREATE TABLE secret_tickets(participant_id TEXT PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE,envelope TEXT);`);
 let tail=Promise.resolve();
 const pool={async getConnection(){

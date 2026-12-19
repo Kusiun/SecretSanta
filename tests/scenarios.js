@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {handleApi} from "../server/api.js";
+import {makeShortAccount,shortToken,restoreShortAccount} from "../web/key-tools.js";
 const enc=new TextEncoder(),dec=new TextDecoder();
 async function keypair(){
  const k=await crypto.subtle.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveKey"]);
@@ -81,4 +82,43 @@ export function runScenarios(store,createdCodes=new Set()){
   assert.equal(r.status,200);assert.equal(r.data.ticket,null);assert.equal(r.data.me.playing,false);
   assert.equal(Object.keys((await store.read(host.code)).tickets).length,4);
  });
+ test("22-character keys sign in on another device; encrypted backup and old keys remain private",async()=>{
+  const hostKey=await makeShortAccount();
+  assert.equal(hostKey.secret.length,22);
+  assert.notEqual(hostKey.secret,hostKey.token);
+  assert.equal(await shortToken(hostKey.secret),hostKey.token);
+  const c=await call("/api/create","POST",{title:"Короткие ключи",name:"Хост",playing:true,publicKey:hostKey.publicKey,loginToken:hostKey.token,keyBackup:hostKey.keyBackup});
+  assert.equal(c.status,201);
+  const code=c.data.code,path="/api/rooms/"+code;
+  const old=await join(code,"Старый ключ");
+  const players=[hostKey];
+  for(const name of ["Новый A","Новый B"]){
+   const key=await makeShortAccount();
+   const r=await call("/api/join","POST",{code,name,publicKey:key.publicKey,loginToken:key.token,keyBackup:key.keyBackup});
+   assert.equal(r.status,201);players.push(key);
+  }
+  assert.equal((await call("/api/login","GET",undefined,"A".repeat(43))).status,401);
+  assert.equal((await call("/api/login","GET",undefined,old.token)).status,401);
+  assert.equal((await call(path,"GET",undefined,old.token)).status,200);
+  assert.equal((await call(path+"/draw","POST",{},hostKey.token)).status,200);
+  for(const p of players){
+   const token=await shortToken(p.secret);
+   const login=await call("/api/login","GET",undefined,token);
+   assert.equal(login.status,200);assert.equal(login.data.room.code,code);
+   assert.deepEqual(login.data.keyBackup,p.keyBackup);
+   assert.ok(!login.data.room.members.some(m=>m.keyBackup||m.publicKey||m.tokenHash));
+   const restored=await restoreShortAccount(p.secret,login.data.keyBackup);
+   assert.deepEqual(restored.key,p.key);
+   const privateKey=await crypto.subtle.importKey("jwk",restored.key,{name:"ECDH",namedCurve:"P-256"},false,["deriveKey"]);
+   const secret=await decrypt(login.data.room.ticket,privateKey,code+":"+login.data.room.me.id);
+   assert.notEqual(secret.recipient,login.data.room.me.name);
+  }
+  const stored=await store.read(code);
+  const member=stored.members.find(m=>m.name==="Хост");
+  assert.notEqual(member.tokenHash,hostKey.token);
+  assert.ok(!JSON.stringify(member).includes(hostKey.secret));
+  assert.ok(!JSON.stringify(member).includes(hostKey.key.d));
+  await assert.rejects(()=>restoreShortAccount(players[1].secret,hostKey.keyBackup));
+ });
+
 }

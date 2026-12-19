@@ -1,11 +1,12 @@
 "use strict";
+import {makeShortAccount,normalizeShortKey,shortToken,restoreShortAccount} from "./key-tools.js";
 const $=id=>document.getElementById(id);
 const enc=new TextEncoder(),dec=new TextDecoder();
 const STORAGE="secret-santa.account.v2";
 let account=null,room=null,revealed=false,busy=false,poll=null,toastTimer=null,storageWarning=false,epoch=0;
 function b64(a){return btoa(String.fromCharCode(...new Uint8Array(a))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"")}
 function unb64(s){return Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0))}
-function pack(a){return "SS1."+b64(enc.encode(JSON.stringify(a)))}
+function pack(a){return a.secret||"SS1."+b64(enc.encode(JSON.stringify(a)))}
 function unpack(s){
  try{
   if(!s.startsWith("SS1.")||s.length>2000)throw 0;
@@ -13,11 +14,6 @@ function unpack(s){
   if(!/^[A-HJ-NP-Z2-9]{10}$/.test(a.code)||!/^[-_A-Za-z0-9]{43}$/.test(a.token)||!k||k.kty!=="EC"||k.crv!=="P-256"||!["x","y","d"].every(p=>/^[-_A-Za-z0-9]{43}$/.test(k[p])))throw 0;
   return {code:a.code,token:a.token,key:{kty:"EC",crv:"P-256",x:k.x,y:k.y,d:k.d,ext:true,key_ops:["deriveKey"]}};
  }catch{throw new Error("Проверьте личный ключ. Он начинается с SS1.")}
-}
-async function newKey(){
- if(!crypto?.subtle)throw new Error("Для безопасного входа откройте сайт через HTTPS.");
- const k=await crypto.subtle.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveKey"]);
- return {publicKey:await crypto.subtle.exportKey("jwk",k.publicKey),key:await crypto.subtle.exportKey("jwk",k.privateKey)};
 }
 async function revealTicket(t){
  const own=await crypto.subtle.importKey("jwk",account.key,{name:"ECDH",namedCurve:"P-256"},false,["deriveKey"]);
@@ -46,15 +42,15 @@ async function api(path,method="GET",body=null,credential=account){
  return data;
 }
 function saveAccount(){
- try{localStorage.setItem(STORAGE,pack(account))}catch{storageWarning=true;toast("Автоматическое сохранение недоступно. Скачайте личный ключ.")}
+ try{localStorage.setItem(STORAGE,pack(account));localStorage.setItem(STORAGE+".room",account.code)}catch{storageWarning=true;toast("Автоматическое сохранение недоступно. Скачайте личный ключ.")}
 }
-function removeAccount(){try{localStorage.removeItem(STORAGE)}catch{}}
+function removeAccount(){try{localStorage.removeItem(STORAGE);localStorage.removeItem(STORAGE+".room")}catch{}}
 function enter(a,r,created=false){
  account=a;room=r;revealed=false;saveAccount();
  $("landing").hidden=true;$("dashboard").hidden=false;$("logout").hidden=false;
  render(true);if(poll)clearInterval(poll);
  poll=setInterval(()=>{if(!document.hidden&&!busy)refresh(false)},10000);
- if(created)$("key-dialog").showModal();
+ if(created){$("key-preview").textContent=pack(account);$("key-preview").hidden=!account.secret;$("key-dialog").showModal()}
  window.scrollTo({top:0});
 }
 function exit(){
@@ -69,23 +65,31 @@ async function run(button,errorId,fn){
 }
 $("create-form").addEventListener("submit",e=>{
  e.preventDefault();const f=e.currentTarget,button=f.querySelector("button");
- run(button,"auth-error",async()=>{const form=formValues(f),k=await newKey();
-  const result=await api("/api/create","POST",{...form,playing:f.elements.playing.checked,publicKey:k.publicKey},null);
-  enter({code:result.code,token:result.token,key:k.key},result.room,true);
+ run(button,"auth-error",async()=>{const form=formValues(f),k=await makeShortAccount();
+  const result=await api("/api/create","POST",{...form,playing:f.elements.playing.checked,publicKey:k.publicKey,loginToken:k.token,keyBackup:k.keyBackup},null);
+  enter({code:result.code,token:result.token,key:k.key,secret:k.secret},result.room,true);
  });
 });
 $("join-form").addEventListener("submit",e=>{
  e.preventDefault();const f=e.currentTarget,button=f.querySelector("button");
- run(button,"auth-error",async()=>{const form=formValues(f),k=await newKey();
-  const result=await api("/api/join","POST",{...form,code:normalizeCode(form.code),publicKey:k.publicKey},null);
-  enter({code:result.code,token:result.token,key:k.key},result.room,true);
+ run(button,"auth-error",async()=>{const form=formValues(f),k=await makeShortAccount();
+  const result=await api("/api/join","POST",{...form,code:normalizeCode(form.code),publicKey:k.publicKey,loginToken:k.token,keyBackup:k.keyBackup},null);
+  enter({code:result.code,token:result.token,key:k.key,secret:k.secret},result.room,true);
  });
 });
 async function login(s){
- const a=unpack(s.trim());
- await crypto.subtle.importKey("jwk",a.key,{name:"ECDH",namedCurve:"P-256"},false,["deriveKey"]);
- const r=await api("/api/rooms/"+a.code,"GET",null,a);
- enter(a,r);
+ const value=s.trim();
+ if(value.startsWith("SS1.")){
+  const a=unpack(value);
+  await crypto.subtle.importKey("jwk",a.key,{name:"ECDH",namedCurve:"P-256"},false,["deriveKey"]);
+  const r=await api("/api/rooms/"+a.code,"GET",null,a);
+  enter(a,r);
+ }else{
+  const secret=normalizeShortKey(value),token=await shortToken(secret);
+  const result=await api("/api/login","GET",null,{token});
+  const a=await restoreShortAccount(secret,result.keyBackup);
+  enter({...a,code:result.room.code},result.room);
+ }
 }
 $("login-form").addEventListener("submit",e=>{e.preventDefault();run(e.currentTarget.querySelector("button"),"auth-error",()=>login(e.currentTarget.elements.key.value))});
 $("key-file").addEventListener("change",async e=>{const f=e.target.files[0];if(!f)return;if(f.size>4000){err("auth-error","Это не файл личного ключа.");return}$("login-form").elements.key.value=(await f.text()).trim();e.target.value=""});
@@ -164,7 +168,7 @@ $("help-done").addEventListener("click",()=>$("help-dialog").close());
  if(join){showTab("join");$("join-form").elements.code.value=normalizeCode(join).slice(0,14)}
  let stored;try{stored=localStorage.getItem(STORAGE)}catch{}
  if(stored){
-  try{const a=unpack(stored);if(!join||normalizeCode(join)===a.code){await login(stored);return}toast("Есть сохранённый кабинет. Сохраните его ключ, прежде чем вступать в новую комнату.")}
+  try{const savedRoom=stored.startsWith("SS1.")?unpack(stored).code:localStorage.getItem(STORAGE+".room");if(!join||normalizeCode(join)===savedRoom){await login(stored);return}toast("Есть сохранённый кабинет. Сохраните его ключ, прежде чем вступать в новую комнату.")}
   catch(e){if(e.status===401)removeAccount();err("auth-error","Автоматический вход не выполнен: "+e.message)}
  }
 })();

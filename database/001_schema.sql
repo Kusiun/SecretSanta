@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS participants (
     name VARCHAR(60) NOT NULL,
     wish VARCHAR(200) NOT NULL DEFAULT '',
     public_key JSON NOT NULL,
+    key_backup JSON NULL,
     is_organizer BOOLEAN NOT NULL DEFAULT FALSE,
     playing BOOLEAN NOT NULL DEFAULT TRUE,
     position_no SMALLINT UNSIGNED NOT NULL,

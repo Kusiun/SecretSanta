@@ -6,7 +6,7 @@ import {MySQLStore} from "./mysql-store.js";
 import {handleApi} from "./api.js";
 
 const assets=new Map();
-for(const [name,type] of [["index.html","text/html; charset=utf-8"],["app.js","application/javascript; charset=utf-8"],["style.css","text/css; charset=utf-8"]]){
+for(const [name,type] of [["index.html","text/html; charset=utf-8"],["app.js","application/javascript; charset=utf-8"],["key-tools.js","application/javascript; charset=utf-8"],["style.css","text/css; charset=utf-8"]]){
  assets.set("/"+name,{content:await readFile(new URL("../web/"+name,import.meta.url)),type});
 }
 const pool=mysql.createPool(dbOptions());

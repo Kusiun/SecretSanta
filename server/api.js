@@ -19,8 +19,17 @@ async function member(b,organizer=false){
  if(!p||p.kty!=="EC"||p.crv!=="P-256"||!/^[-_A-Za-z0-9]{43}$/.test(p.x||"")||!/^[-_A-Za-z0-9]{43}$/.test(p.y||"")||p.d)fail(400,"Не удалось создать личный ключ.");
  const publicKey={kty:"EC",crv:"P-256",x:p.x,y:p.y,ext:true,key_ops:[]};
  try{await crypto.subtle.importKey("jwk",publicKey,{name:"ECDH",namedCurve:"P-256"},false,[])}catch{fail(400,"Некорректный личный ключ.")}
- const token=b64(bytes(32)),id=b64(bytes(12));
- return {token,record:{id,tokenHash:await hash(token),name,wish,publicKey,organizer,playing:organizer?b.playing!==false:true}};
+ let token=b64(bytes(32)),keyBackup=null;
+ if(b.loginToken!==undefined||b.keyBackup!==undefined){
+  const k=b.keyBackup;
+  if(typeof b.loginToken!=="string"||!/^[-_A-Za-z0-9]{43}$/.test(b.loginToken)||
+     !k||k.v!==1||typeof k.iv!=="string"||!/^[-_A-Za-z0-9]{16}$/.test(k.iv)||
+     typeof k.ciphertext!=="string"||!/^[-_A-Za-z0-9]{24,1200}$/.test(k.ciphertext))
+   fail(400,"Не удалось создать короткий личный ключ.");
+  token=b.loginToken;keyBackup={v:1,iv:k.iv,ciphertext:k.ciphertext};
+ }
+ const id=b64(bytes(12));
+ return {token,record:{id,tokenHash:await hash(token),name,wish,publicKey,keyBackup,organizer,playing:organizer?b.playing!==false:true}};
 }
 async function load(store,code){
  const room=await store.read(code);
@@ -32,10 +41,13 @@ async function change(store,code,fn){
  if(result===null)fail(404,"Комната не найдена. Проверьте код.");
  return result;
 }
-async function authenticate(req,room){
+function bearer(req){
  const token=req.headers.get("Authorization")?.match(/^Bearer ([-_A-Za-z0-9]{43})$/)?.[1];
  if(!token)fail(401,"Войдите в личный кабинет.");
- const h=await hash(token),me=room.members.find(p=>p.tokenHash===h);
+ return token;
+}
+async function authenticate(req,room){
+ const h=await hash(bearer(req)),me=room.members.find(p=>p.tokenHash===h);
  if(!me)fail(401,"Личный ключ не подходит или участник удалён.");
  return me;
 }
@@ -58,6 +70,14 @@ function reply(data,status=200){return new Response(JSON.stringify(data),{status
 async function body(req){const ct=req.headers.get("Content-Type")||"";if(!ct.startsWith("application/json"))fail(415,"Ожидался JSON.");const raw=await req.text();if(raw.length>12000)fail(413,"Слишком большой запрос.");try{const b=JSON.parse(raw);if(!b||typeof b!=="object"||Array.isArray(b))throw 0;return b}catch{fail(400,"Некорректный запрос.")}}
 async function api(req,db,url){
  const path=url.pathname;
+ if(req.method==="GET"&&path==="/api/login"){
+  const tokenHash=await hash(bearer(req));
+  const result=await db.findByTokenHash(tokenHash);
+  if(!result)fail(401,"Личный ключ не подходит или участник удалён.");
+  const {room,me}=result;
+  if(!me.keyBackup)fail(401,"Для этого кабинета используйте исходный длинный ключ.");
+  return reply({room:publicRoom(room,me),keyBackup:me.keyBackup});
+ }
  if(req.method==="POST"&&path==="/api/create"){
   const b=await body(req),d=details(b),m=await member(b,true);
   for(let i=0;i<5;i++){
@@ -118,6 +138,7 @@ export async function handleApi(req,store){
  try{return await api(req,store,new URL(req.url))}
  catch(e){
   if(e instanceof HttpError)return reply({error:e.message},e.status);
+  if(e?.code==="ER_DUP_ENTRY")return reply({error:"Ключ уже используется. Повторите регистрацию."},409);
   if(e?.code==="ER_LOCK_DEADLOCK"||e?.code==="ER_LOCK_WAIT_TIMEOUT")return reply({error:"Комната временно занята. Попробуйте ещё раз."},409);
   console.error("API error",e?.code||e?.name||"Error");
   return reply({error:"Не удалось выполнить запрос. Попробуйте ещё раз."},500);
